@@ -1,0 +1,24 @@
+%YAML:1.0
+---
+cameraMatrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [1732.737006, 0.000000, 1022.579287, 0.000000, 1728.754569, 763.332490, 0.000000, 0.000000, 1.000000]
+distCoeffs: !!opencv-matrix
+   rows: 5
+   cols: 1
+   dt: d
+   data: [ -0.253669, 0.108307, -0.001590, -0.001181, 0.000000]
+rotationVector: !!opencv-matrix
+   rows: 3
+   cols: 1
+   dt: d
+   data: [ 6.6278968619811437e+01, -7.7791791843392190e+01,
+       -2.2512109375912374e+01 ]
+translationVector: !!opencv-matrix
+   rows: 3
+   cols: 1
+   dt: d
+   data: [ 2.3715944424689127e+05, -2.0970823177045933e+05,
+       -1.7424962834323475e+06 ]
