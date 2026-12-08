@@ -66,7 +66,7 @@ if(CUDA_FOUND)
 
   set_target_properties(${target_name}
     PROPERTIES
-    CUDA_ARCHITECTURES 87
+    CUDA_ARCHITECTURES 86
   )
 
 else()
@@ -94,6 +94,10 @@ install(DIRECTORY config
   DESTINATION share/${PROJECT_NAME}
 )
 
+install(
+  DIRECTORY launch
+  DESTINATION share/${PROJECT_NAME}
+)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

@@ -1,4 +1,5 @@
 #include "point_painting_node/cameraFusion.hpp"
+#include "sensor_msgs/msg/compressed_image.hpp"
 
 // Define global pinned memory buffers
 float *host_pcl_buffer_pinned = nullptr;
@@ -7,13 +8,14 @@ unsigned char *host_image_buffer_pinned = nullptr;
 FusionNode::FusionNode() : Node("fusion_node")
 {
     // Declare parameters
-    this->declare_parameter<std::string>("image_topic", "/triton/image_raw");
-    this->declare_parameter<std::string>("pointcloud_topic", "/helios/points");
-    this->declare_parameter<std::string>("output_topic", "/points_colorized");
-    this->declare_parameter<std::string>("calibration_file", "orientation.yml");
+    this->declare_parameter<std::string>("image_topic", "/hdr_cam/image_raw/compressed");
+    this->declare_parameter<std::string>("pointcloud_topic", "/helios/points_filtered");
+    this->declare_parameter<std::string>("output_topic", "/helios_coloured_points");
+    this->declare_parameter<std::string>("calibration_file", "/home/ae208_pc/Desktop/pointpainting_node/pointpainting_ws/src/pointpainter-gpu-ros2/config/orientation.yaml");
     this->declare_parameter<int>("max_points", 500000);
-    this->declare_parameter<int>("max_image_width", 2048);
-    this->declare_parameter<int>("max_image_height", 1536);
+    this->declare_parameter<int>("max_image_width", 1920);
+    this->declare_parameter<int>("max_image_height", 1080);
+    this->declare_parameter<bool>("compressed_img", false);
 
     auto image_topic = this->get_parameter("image_topic").as_string();
     auto pointcloud_topic = this->get_parameter("pointcloud_topic").as_string();
@@ -22,6 +24,7 @@ FusionNode::FusionNode() : Node("fusion_node")
     max_points_ = this->get_parameter("max_points").as_int();
     max_image_width_ = this->get_parameter("max_image_width").as_int();
     max_image_height_ = this->get_parameter("max_image_height").as_int();
+    compressed_img = this->get_parameter("compressed_img").as_bool();
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -35,7 +38,7 @@ FusionNode::FusionNode() : Node("fusion_node")
 
     load_camera_parameters(camera_info_file);
 
-    use_cuda_ = cudaAvailable();
+    use_cuda_ = true;
 #ifdef USE_CUDA
     if (use_cuda_)
     {
@@ -67,10 +70,19 @@ FusionNode::FusionNode() : Node("fusion_node")
 
     publisher_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(output_topic, 1);
 
-    image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
+    if(compressed_img)
+	{
+    image_sub_comp_ = this->create_subscription<sensor_msgs::msg::CompressedImage>(
+        image_topic,
+        rclcpp::SensorDataQoS(),
+        std::bind(&FusionNode::image_callback_compressed, this, std::placeholders::_1));
+    }
+    else {
+        image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
         image_topic,
         rclcpp::SensorDataQoS(),
         std::bind(&FusionNode::image_callback, this, std::placeholders::_1));
+    }
 
     cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
         pointcloud_topic,
@@ -138,21 +150,40 @@ void FusionNode::load_camera_parameters(const std::string &file_path)
     }
 }
 
+void FusionNode::image_callback_compressed(const sensor_msgs::msg::CompressedImage::ConstSharedPtr &image_msg)
+{
+    std::lock_guard<std::mutex> lock(image_mutex_);
+    // RCLCPP_INFO(this->get_logger(), "Image received: %dx%d, format: %s", 
+    //         image_msg->image.size(), image_msg->format.c_str());
+    current_image_msg_comp = image_msg;
+}
+
 void FusionNode::image_callback(const sensor_msgs::msg::Image::ConstSharedPtr &image_msg)
 {
     std::lock_guard<std::mutex> lock(image_mutex_);
+    // RCLCPP_INFO(this->get_logger(), "Image received: %dx%d, format: %s", 
+    //         image_msg->image.size(), image_msg->format.c_str());
     current_image_msg_ = image_msg;
 }
 
 void FusionNode::cloud_callback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &cloud_msg)
 {
     std::unique_lock<std::mutex> lock(image_mutex_);
-    if (!current_image_msg_)
+    if ((compressed_img && !current_image_msg_comp) || (!compressed_img && !current_image_msg_))
     {
         RCLCPP_WARN_ONCE(this->get_logger(), "Waiting for first image to be received...");
         return;
     }
-    auto image_msg = current_image_msg_;
+    AnyImagePtr image_msg;
+    std_msgs::msg::Header image_header;
+
+    if (compressed_img) {
+        image_msg = current_image_msg_comp;
+        image_header = current_image_msg_comp->header;
+    } else {
+        image_msg = current_image_msg_;
+        image_header = current_image_msg_->header;
+    }
     lock.unlock();
 
     auto total_start_time = std::chrono::high_resolution_clock::now();
@@ -162,38 +193,46 @@ void FusionNode::cloud_callback(const sensor_msgs::msg::PointCloud2::ConstShared
         try
         {
             auto transform_stamped = tf_buffer_->lookupTransform(
-                image_msg->header.frame_id, cloud_msg->header.frame_id,
-                image_msg->header.stamp, rclcpp::Duration::from_seconds(0.1));
+                image_header.frame_id, cloud_msg->header.frame_id,
+                image_header.stamp, rclcpp::Duration::from_seconds(0.1));
 
             Eigen::Affine3d temp_transform = tf2::transformToEigen(transform_stamped);
             transform_eigen_ = temp_transform.cast<float>();
             transform_found_ = true;
 
             RCLCPP_INFO(this->get_logger(), "Transform from %s to %s found and cached.",
-                        cloud_msg->header.frame_id.c_str(), image_msg->header.frame_id.c_str());
+                        cloud_msg->header.frame_id.c_str(), image_header.frame_id.c_str());
         }
         catch (const tf2::TransformException &ex)
         {
             RCLCPP_WARN(this->get_logger(), "Could not transform %s to %s: %s",
-                        cloud_msg->header.frame_id.c_str(), image_msg->header.frame_id.c_str(), ex.what());
+                        cloud_msg->header.frame_id.c_str(), image_header.frame_id.c_str(), ex.what());
             return;
         }
     }
 
     auto pre_conv_start_time = std::chrono::high_resolution_clock::now();
     cv_bridge::CvImagePtr cv_ptr;
+    cv::Mat image_rgb;
     try
     {
-        cv_ptr = cv_bridge::toCvCopy(image_msg, sensor_msgs::image_encodings::BAYER_RGGB8);
+        cv_ptr = std::visit([](const auto& msg) {
+            return cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::RGB8);
+        }, image_msg);
+
+        image_rgb = cv_ptr->image;
     }
     catch (cv_bridge::Exception &e)
     {
         RCLCPP_ERROR(this->get_logger(), "cv_bridge exception: %s", e.what());
         return;
     }
-    cv::Mat image_rgb;
-    cv::cvtColor(cv_ptr->image, image_rgb, cv::COLOR_BayerRG2BGR);
 
+    if (image_rgb.empty())
+    {
+        RCLCPP_ERROR(this->get_logger(), "Image decompression resulted in empty image");
+        return;
+    }
     if (image_rgb.cols > max_image_width_ || image_rgb.rows > max_image_height_)
     {
         RCLCPP_WARN(this->get_logger(), "Image size (%dx%d) exceeds buffer capacity (%dx%d). Dropping frame.",

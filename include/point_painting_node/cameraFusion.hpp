@@ -13,11 +13,13 @@
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 #include <tf2_eigen/tf2_eigen.hpp>
+#include "sensor_msgs/msg/compressed_image.hpp"
 #include <Eigen/Dense>
 #include <chrono>
 #include <omp.h>
 #include <vector>
 #include <mutex>
+#include <variant>
 
 #ifdef USE_CUDA
 #include "point_painting_node/gpuFusion.cuh"
@@ -58,6 +60,7 @@ private:
      * @param image_msg The received image message.
      */
     void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr &image_msg);
+    void image_callback_compressed(const sensor_msgs::msg::CompressedImage::ConstSharedPtr &image_msg);
 
     /**
      * @brief Callback for incoming point cloud messages. Performs the sensor fusion.
@@ -68,6 +71,7 @@ private:
     // ROS 2 communication members
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr image_sub_comp_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
 
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
@@ -76,6 +80,7 @@ private:
     // Thread-safe storage for the latest image
     std::mutex image_mutex_;
     sensor_msgs::msg::Image::ConstSharedPtr current_image_msg_;
+    sensor_msgs::msg::CompressedImage::ConstSharedPtr current_image_msg_comp;
 
     // Cached data for performance
     bool transform_found_{false};
@@ -90,6 +95,9 @@ private:
     size_t max_points_;
     int max_image_width_;
     int max_image_height_;
+    bool compressed_img;
+    using AnyImagePtr = std::variant<sensor_msgs::msg::Image::ConstSharedPtr, sensor_msgs::msg::CompressedImage::ConstSharedPtr>;
+
 };
 
 #endif // FUSION_NODE_HPP_
